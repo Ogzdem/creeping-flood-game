@@ -294,6 +294,8 @@ const ROCK = 99, TPS = 30;
 const HEAL_BASE = 3;                    // the base heals slowly: 3 hp per ball, a ball every second at most (and never while flood lies on it or while it flies)
 const HEAL_COST = 1, HEAL_AMT = 10;   // one green ball repairs 10 hp and costs 1 energy
 const FLOODSMOKE = 'hsla(285,25%,80%,';
+const EMITTER_STUN = 0.5;   // seconds a flood emitter is silenced by a direct hit
+function stunAt(tx, ty) { for (const e of emitters) if (Math.hypot(e.x - tx, e.y - ty) <= 1.5) e.sup = Math.max(e.sup, EMITTER_STUN); }   // a shot that lands on (or right next to) the emitter's own square
 const BURST_SEC = 2, WAVE_AMOUNT = 6;   // a flood source pours out its output in one big gush every BURST_SEC seconds instead of a steady trickle
 const BALL = 1;   // energy in every ball (building, ammunition and repairs are all 1 energy per ball)
 const FLOOD_IDLE_SEC = 10;   // invisible flood that lies completely still for this long dries up
@@ -401,6 +403,7 @@ function vnoise(x, y, s) {
 
 // ---------- tillstånd ----------
 let fv, ter, cr, nx, lastCr, idleT, bmap, buildings, emitters, effects, links, planLinks, packets, flyers;
+const avgS = [], avgD = [];
 let uid = 0, cap = BASE_CAP, alphaMul = 1, smoke = [], shells = [], capBonus = 0, incBonus = 0, rateMul = 1, esc = null, healT = 0, launchCd = 0, depl = 0, spentTick = 0, defi = 0, deficitTick = 0, covKey = '', score = 6000, timeLoss = 0, produced = 0, lostValue = 0, lastParts = null;
 const startPts = () => SCORE.perSource * emitters.length;   // a map with more flood sources starts with more points
 const soft = r => r > 600 ? r : 600 * Math.exp((r - 600) / 600);   // below 600 points the score fades towards zero instead of hitting it: it can never go negative or exactly zero
@@ -572,7 +575,7 @@ function loadLevel(i) {
   PAL = PALETTES[L.palette || 'gray'];
   ter = new Float32Array(W * H); cr = new Float32Array(W * H); nx = new Float32Array(W * H); lastCr = new Float32Array(W * H); fv = new Uint8Array(W * H); idleT = new Uint16Array(W * H);
   bmap = new Array(W * H).fill(null); buildings = []; emitters = []; effects = []; links = []; planLinks = []; packets = []; flyers = []; smoke = []; shells = []; esc = null;
-  capBonus = L.capBonus || 0; incBonus = L.incomeBonus || 0; rateMul = 1; cap = BASE_CAP + capBonus; energy = L.startEnergy || BASE_CAP; income = 0; depl = 0; defi = 0; covKey = ''; areaKey = ''; lvS.fill(0); score = 0; timeLoss = 0; produced = 0; lostValue = 0; lastParts = null; lastLaunch = -99; state = 'play'; tick = 0; dirty = true; disp = 0; sel = null; moving = null; tool = null;
+  capBonus = L.capBonus || 0; incBonus = L.incomeBonus || 0; rateMul = 1; cap = BASE_CAP + capBonus; energy = L.startEnergy || BASE_CAP; income = 0; depl = 0; defi = 0; avgS.length = 0; avgD.length = 0; covKey = ''; areaKey = ''; lvS.fill(0); score = 0; timeLoss = 0; produced = 0; lostValue = 0; lastParts = null; lastLaunch = -99; state = 'play'; tick = 0; dirty = true; disp = 0; sel = null; moving = null; tool = null;
   if (L.test) { buildTestMap(); renderTerrain(); hideMsg(); setPanel(); updateButtons(); return; }
   if (L.make) {                                            // special maps draw their own terrain
     L.make(ter, L.seed);
@@ -1021,6 +1024,7 @@ function step() {
     const tx = tg.e ? tg.e.x : tg.x, ty = tg.e ? tg.e.y : tg.y; b.ang = Math.atan2(ty + .5 - bcy, tx + .5 - bcx);
     if (b.type === 'blaster') {
       effects.push({ k: 'beam', x1: bcx, y1: bcy, x2: tx + .5, y2: ty + .5, t: 0.1, max: 0.1 }); SFX.blaster(panOf(bcx));
+      stunAt(tx, ty);                                          // a direct hit on a flood emitter keeps it from pouring out new flood for half a second
       {                                                         // shallow flood: 1 ccc on eight cells; deeper flood: 2 ccc on the target and 1 ccc on six neighbours (at most 8 ccc a shot)
         const CCC = 2 * TS * (T.dmgScale || 1), lvB = ter[b.y * W + b.x], deep = cr[ty * W + tx] > 2 * TS + 1e-6;      // 1 ccc = one terrain level of flood, times the turret's damage scale
         const take = (px, py, max) => { if (px < 0 || py < 0 || px >= W || py >= H) return; const j = py * W + px; if (ter[j] >= ROCK || ter[j] > lvB) return; cr[j] = Math.max(0, cr[j] - Math.min(cr[j], max)); };
@@ -1029,7 +1033,7 @@ function step() {
       }
       effects.push({ k: 'hole', x: tx + .5, y: ty + .5, r: 0.6, t: 0.5, max: 0.5, a: 0.5 }); puff(tx + .5, ty + .5, 1, 0.5, FLOODSMOKE, 0.4);   // feedback: a little hole and smoke where it hits
     } else {
-      { const dd = 1.0 + Math.hypot(tx + .5 - bcx, ty + .5 - bcy) * 0.07; shells.push({ t: dd, dur: dd, T, tx, ty, x0: bcx, y0: bcy }); effects.push({ k: 'ring', x: bcx + Math.cos(b.ang) * 1.1, y: bcy + Math.sin(b.ang) * 1.1, r: 0.9, t: 0.25, max: 0.25 }); puff(bcx + Math.cos(b.ang) * 1.1, bcy + Math.sin(b.ang) * 1.1, 5, 0.8, 'hsla(0,0%,82%,'); }   // a flash and some smoke at the muzzle   // the shell is in the air for a while: longer for longer shots
+      { const dd = 1.0 + Math.hypot(tx + .5 - bcx, ty + .5 - bcy) * 0.07; shells.push({ t: dd, dur: dd, T, tx, ty, x0: bcx, y0: bcy}); effects.push({ k: 'ring', x: bcx + Math.cos(b.ang) * 1.1, y: bcy + Math.sin(b.ang) * 1.1, r: 0.9, t: 0.25, max: 0.25 }); puff(bcx + Math.cos(b.ang) * 1.1, bcy + Math.sin(b.ang) * 1.1, 5, 0.8, 'hsla(0,0%,82%,'); }   // a flash and some smoke at the muzzle   // the shell is in the air for a while: longer for longer shots
       SFX.mortarFire(panOf(bcx));
     }
   }
@@ -1043,8 +1047,10 @@ function step() {
   energy = Math.max(0, energy);
   { let fl = 0; for (let i = 0; i < W * H; i++) fl += cr[i];
     if (state === 'play' || state === 'escape') { timeLoss += SCORE.time * dt; score = soft(startPts() - timeLoss - SCORE.flood * fl + SCORE.cleared * Math.max(0, produced - fl) - SCORE.loss * lostValue); } }   // a fast escape, little flood, flood shot away and buildings kept alive all count   // the score falls with time and with the amount of flood on the map – shooting flood away gives some of it back
-  depl += (spentTick / dt - depl) * 0.03;
-  if (deficitTick > 0) defi += (deficitTick / dt - defi) * 0.03; else defi = energy >= BALL ? 0 : defi * 0.8;   // deficit = what the network asks of the base that the bank could not give: zero at once while the bank can cover every request
+  avgS.push(spentTick / dt); avgD.push(deficitTick / dt); if (avgS.length > TPS * 2) { avgS.shift(); avgD.shift(); }   // depletion and deficit are the average of the last 2 seconds, so they are calm enough to base decisions on
+  depl = avgS.reduce((t, v) => t + v, 0) / avgS.length;
+  defi = energy >= BALL ? 0 : avgD.reduce((t, v) => t + v, 0) / avgD.length;   // deficit = what the network asks of the base that the bank could not give: zero at once while the bank can cover every request
+  if (energy >= BALL) avgD.fill(0);
   if (defi < 0.05) defi = 0;
   for (const p of smoke) { p.t += dt; p.x += p.vx * dt; p.y += p.vy * dt; p.vx *= 0.97; p.vy *= 0.97; p.r += dt * 0.9; } smoke = smoke.filter(p => p.t < p.max);
 }
@@ -1097,7 +1103,7 @@ function drawEscape() {
   }
 }
 function landShell(sh) {
-  const { T, tx, ty } = sh;
+  const { T, tx, ty } = sh; stunAt(tx, ty);   // a shell that lands on a flood emitter stops it too
   effects.push({ k: 'ring', x: tx + .5, y: ty + .5, r: T.splash + 0.5, t: 0.4, max: 0.4 });
   const CCC = 2 * TS * (T.dmgScale || 1), tl = ter[ty * W + tx];                  // a shell takes up to 4 ccc from each of 36 squares on the target's level and below
   for (let yy = -2; yy <= 3; yy++) for (let xx = -2; xx <= 3; xx++) {
@@ -1320,8 +1326,8 @@ function drawBuilding(b, ghost, ok, icon) {
   if (T.portal && !b.online) return;                      // a portal source shows no bars until it is connected
   const bw = T.w * CS * 0.8, by = (b.y + .5 + T.h) * CS + 3;
   if (b.constructing) { ctx.fillStyle = '#123'; ctx.fillRect(px - bw / 2, by, bw, 3); ctx.fillStyle = '#ffd34d'; ctx.fillRect(px - bw / 2, by, bw * b.progress, 3); }   // while it is being built the build progress fills the meter ...
-  else if (b.hp < T.hp - 0.01) { ctx.fillStyle = '#400'; ctx.fillRect(px - bw / 2, by, bw, 3); ctx.fillStyle = '#4c4'; ctx.fillRect(px - bw / 2, by, bw * b.hp / T.hp, 3); }   // ... and a health meter shows only on a finished building that has been damaged
-  if (T.ammoMax && !b.constructing) { const ay = (b.y + .5) * CS - 5; ctx.fillStyle = '#123'; ctx.fillRect(px - bw / 2, ay, bw, 3); ctx.fillStyle = '#ffd34d'; ctx.fillRect(px - bw / 2, ay, bw * b.ammo / T.ammoMax, 3); }
+  else { ctx.fillStyle = '#400'; ctx.fillRect(px - bw / 2, by, bw, 3); ctx.fillStyle = '#4c4'; ctx.fillRect(px - bw / 2, by, bw * b.hp / T.hp, 3); }   // ... and a green health meter takes over when it is finished
+  if (T.ammoMax && !b.constructing) { const ay = (b.y + .5) * CS - 5; ctx.fillStyle = '#3a1212'; ctx.fillRect(px - bw / 2, ay, bw, 3); ctx.fillStyle = '#ff4d4d'; ctx.fillRect(px - bw / 2, ay, bw * b.ammo / T.ammoMax, 3); }   // ammunition: a red meter above the turret
 }
 
 function drawRange(b) {                    // how far the shots reach (and, for the Mortar, the minimum distance)
@@ -1770,6 +1776,9 @@ cv.addEventListener('mousedown', e => {
     if (canMoveTo(moving.b.type, ax, ay)) {
       const b = moving.b; if (b.flying) redirectFlight(b, ax, ay); else { if (b.type !== 'command') removeBuilding(b); startFlight(b, moving.ox, moving.oy, ax, ay); }
       moving = null; sel = null; setPanel();
+    } else {                                                // not a place it can go: another movable building here is picked up instead, its own spot puts it down
+      const bi = Math.floor(c.fx - .5), bj = Math.floor(c.fy - .5), o = (bi >= 0 && bj >= 0 && bi < W && bj < H) ? bmap[bj * W + bi] : null;
+      if (o && o === moving.b) cancel(); else if (o && !o.flying && !o.constructing && QUICKMOVE.includes(o.type)) startMove(o);
     }
     return;
   }
